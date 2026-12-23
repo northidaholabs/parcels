@@ -177,11 +177,63 @@
     document.querySelectorAll('#view button').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
   }));
 
+  // Asking the county. A timeout gets one quiet second try, and anything already
+  // answered in this visit is kept in memory, so nothing is asked twice. None of it is stored.
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  async function ask(url, signal) {
+    for (let turn = 0; ; turn++) {
+      try {
+        const r = await fetch(url, { signal });
+        if (r.status < 500 || turn) return r;
+      } catch (e) { if (e.name === 'AbortError' || turn) throw e; }
+      await wait(1000);
+      if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    }
+  }
+  const answers = new Map(), pictures = new Map(), seen = [];
+  async function county(url, params, signal) {
+    const full = url + '/query?' + new URLSearchParams(params);
+    if (answers.has(full)) return answers.get(full);
+    const r = await ask(full, signal);
+    if (!r.ok) throw new Error('County server answered ' + r.status);
+    const d = await r.json();
+    if (d.error) throw new Error(d.error.message || 'County server refused the question');
+    answers.set(full, d);
+    if (answers.size > 150) answers.delete(answers.keys().next().value);
+    return d;
+  }
+  async function picture(url) {
+    if (pictures.has(url)) return pictures.get(url);
+    const r = await ask(url);
+    if (!r.ok) throw new Error('County server answered ' + r.status);
+    const local = URL.createObjectURL(await r.blob());
+    pictures.set(url, local);
+    if (pictures.size > 30) { const [k, old] = pictures.entries().next().value; pictures.delete(k); URL.revokeObjectURL(old); }
+    return local;
+  }
+  function remember(f) {
+    const id = f.properties && f.properties.PARCEL_ID;
+    if (!f.geometry || seen.some(o => o.properties.PARCEL_ID === id)) return;
+    seen.push(f); if (seen.length > 300) seen.shift();
+  }
+  function inRing(x, y, ring) {
+    let hit = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i], [xj, yj] = ring[j];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) hit = !hit;
+    }
+    return hit;
+  }
+  function inside(x, y, f) {
+    const g = f.geometry, polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    return polys.some(p => inRing(x, y, p[0]) && !p.slice(1).some(hole => inRing(x, y, hole)));
+  }
+
   // Parcel lines: one picture per view, drawn by the county's server.
   map.createPane('lines').style.zIndex = 350;
   map.createPane('pick').style.zIndex = 360;
   let lines = null, seq = 0;
-  function drawLines() {
+  async function drawLines() {
     const mine = ++seq;
     const far = map.getZoom() < LINES_FROM_ZOOM;
     $('hint').hidden = !far;
@@ -192,7 +244,10 @@
       bbox: [sw.x, sw.y, ne.x, ne.y].join(','), bboxSR: 3857, imageSR: 3857,
       size: Math.round(s.x * dpr) + ',' + Math.round(s.y * dpr), dpi: 96 * dpr,
       format: 'png32', transparent: true, f: 'image', dynamicLayers: PLAIN_LINES });
-    const next = L.imageOverlay(url, b, { pane: 'lines', interactive: false });
+    let src = url;
+    try { src = await picture(url); } catch { /* let the browser fetch it directly */ }
+    if (mine !== seq) return;
+    const next = L.imageOverlay(src, b, { pane: 'lines', interactive: false });
     next.once('load', () => {
       if (mine !== seq) { map.removeLayer(next); return; }
       if (lines) map.removeLayer(lines);
@@ -209,16 +264,9 @@
   const money = v => (v == null ? 'Not listed' : '$' + Math.round(v).toLocaleString('en-US'));
   const tidy = v => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim());
 
-  async function county(url, params, signal) {
-    const r = await fetch(url + '/query?' + new URLSearchParams(params), { signal });
-    if (!r.ok) throw new Error('County server answered ' + r.status);
-    const d = await r.json();
-    if (d.error) throw new Error(d.error.message || 'County server refused the question');
-    return d;
-  }
-
   function show(feature) {
     const a = feature.properties;
+    remember(feature);
     if (picked) map.removeLayer(picked);
     picked = L.geoJSON(feature, { pane: 'pick', interactive: false,
       style: { color: '#c45c32', weight: 3, fillColor: '#d4894a', fillOpacity: .22 } }).addTo(map);
@@ -256,6 +304,8 @@
   async function parcelAt(latlng) {
     if (asking) asking.abort();
     asking = new AbortController();
+    const known = seen.find(f => inside(latlng.lng, latlng.lat, f));
+    if (known) return show(known);
     try {
       const d = await county(PARCELS + '/0', {
         geometry: latlng.lng + ',' + latlng.lat, geometryType: 'esriGeometryPoint', inSR: 4326,
@@ -320,6 +370,7 @@
     }
   }
   $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(search, 300); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   $('find').addEventListener('submit', e => {
     e.preventDefault(); clearTimeout(typing);
     const first = $('hits').querySelector('button');

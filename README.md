@@ -10,6 +10,8 @@ One file, `index.html`. It reads live from Latah County's public map server (`gi
 
 - It asks only for the fields it shows. Owner mailing addresses are never requested.
 - There is no search by owner name.
+- A county timeout gets one automatic second try. Answers are kept in memory for the visit and never stored.
+- `sw.js` keeps the app's own files (page, map library, fonts, icons) on the device so it opens at once. It shows the kept copy and fetches a new one for next time, so a new version appears on the second open after a push. County data never goes into that cache.
 - Parcel lines are a reference drawing, not a survey. For a boundary, use the recorded deed and records of survey.
 
 ## Run it locally
