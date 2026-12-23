@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Latah County parcels</title>
+<meta name="description" content="Tap a parcel in Latah County, Idaho to see who owns it. Read live from the county's public map.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<style>
+  :root {
+    --night:#121a16; --canopy:#1c2a22; --soft:#3a4d42; --fog:#8fa89a;
+    --mist:#c5d4cb; --paper:#e7efe8; --copper:#d4894a; --ember:#c45c32;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font-family: Manrope, system-ui, sans-serif; color: var(--paper); background: var(--night); }
+  #map { position: fixed; inset: 0; background: var(--canopy); }
+
+  .card {
+    background: rgba(18, 26, 22, .94); border: 1px solid var(--soft);
+    border-radius: 14px; box-shadow: 0 8px 30px rgba(0, 0, 0, .35);
+  }
+
+  /* Search */
+  #find { position: fixed; z-index: 1000; top: 12px; left: 12px; width: min(360px, calc(100vw - 24px)); padding: 12px 14px 12px; }
+  #find h1 { font-family: "Instrument Serif", serif; font-weight: 400; font-size: 26px; line-height: 1; margin: 0 0 10px; }
+  #find h1 em { color: var(--copper); }
+  #q {
+    width: 100%; font: 500 16px Manrope, sans-serif; color: var(--paper);
+    background: var(--canopy); border: 1px solid var(--soft); border-radius: 10px; padding: 11px 12px;
+  }
+  #q::placeholder { color: var(--fog); }
+  #q:focus { outline: 2px solid var(--copper); outline-offset: 1px; }
+  #hits { list-style: none; margin: 8px 0 0; padding: 0; max-height: 46vh; overflow: auto; }
+  #hits:empty { display: none; }
+  #hits button {
+    display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--soft);
+    color: var(--paper); font: 500 15px Manrope, sans-serif; padding: 10px 2px; cursor: pointer;
+  }
+  #hits button:hover, #hits button:focus-visible { color: var(--copper); outline: none; }
+  #hits small { display: block; color: var(--fog); font: 400 12px "IBM Plex Mono", monospace; margin-top: 2px; }
+  #hits .none { color: var(--fog); font-size: 14px; padding: 10px 2px 2px; border-top: 1px solid var(--soft); }
+
+  /* Hint and view switch */
+  #hint {
+    position: fixed; z-index: 900; left: 50%; bottom: 44px; transform: translateX(-50%);
+    padding: 9px 14px; font-size: 14px; white-space: nowrap; pointer-events: none;
+  }
+  #hint[hidden] { display: none; }
+  #view { position: fixed; z-index: 1000; top: 12px; right: 12px; display: flex; padding: 4px; gap: 2px; }
+  #view button {
+    background: none; border: 0; color: var(--fog); font: 600 13px Manrope, sans-serif;
+    padding: 7px 12px; border-radius: 9px; cursor: pointer;
+  }
+  #view button[aria-pressed="true"] { background: var(--soft); color: var(--paper); }
+
+  /* Parcel panel */
+  #parcel { position: fixed; z-index: 1000; left: 12px; bottom: 34px; width: min(360px, calc(100vw - 24px)); padding: 16px 16px 14px; }
+  #parcel[hidden] { display: none; }
+  #close {
+    position: absolute; top: 8px; right: 8px; width: 34px; height: 34px; border-radius: 50%;
+    background: none; border: 0; color: var(--fog); font-size: 22px; line-height: 1; cursor: pointer;
+  }
+  #close:hover { color: var(--paper); }
+  .label { font: 500 11px "IBM Plex Mono", monospace; letter-spacing: .08em; text-transform: uppercase; color: var(--fog); margin: 0 0 3px; }
+  #owner { font-family: "Instrument Serif", serif; font-size: 27px; line-height: 1.1; margin: 0 34px 12px 0; overflow-wrap: anywhere; }
+  #where { margin: 0 0 12px; font-size: 15px; }
+  .row { display: flex; gap: 22px; margin-bottom: 12px; }
+  .row p { margin: 0; }
+  .num { font: 500 14px "IBM Plex Mono", monospace; }
+  details { border-top: 1px solid var(--soft); padding-top: 10px; }
+  summary { cursor: pointer; font-size: 14px; color: var(--mist); }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; margin: 10px 0 2px; font-size: 14px; }
+  dt { color: var(--fog); } dd { margin: 0; text-align: right; font: 500 14px "IBM Plex Mono", monospace; }
+  .acts { display: flex; gap: 14px; align-items: center; margin-top: 12px; font-size: 14px; }
+  .acts a, .acts button { color: var(--copper); background: none; border: 0; padding: 0; font: 600 14px Manrope, sans-serif; cursor: pointer; text-decoration: none; }
+  .acts a:hover, .acts button:hover { text-decoration: underline; }
+  #note { color: var(--fog); font-size: 12px; margin: 12px 0 0; }
+
+  .leaflet-control-attribution { background: rgba(18, 26, 22, .8) !important; color: var(--fog) !important; font: 11px Manrope, sans-serif; }
+  .leaflet-control-attribution a { color: var(--mist) !important; }
+  .leaflet-bar a { background: var(--night); color: var(--paper); border-color: var(--soft) !important; }
+  .leaflet-bar a:hover { background: var(--canopy); color: var(--copper); }
+  .leaflet-bar { border: 1px solid var(--soft) !important; }
+
+  @media (max-width: 560px) {
+    #view { top: auto; bottom: 34px; right: auto; left: 12px; }
+    #parcel { bottom: 12px; left: 12px; right: 12px; width: auto; }
+    #parcel:not([hidden]) ~ #view { display: none; }
+    #hint { bottom: 90px; }
+  }
+</style>
+</head>
+<body>
+<div id="map" aria-label="Map of Latah County parcels"></div>
+
+<form id="find" class="card" role="search" autocomplete="off">
+  <h1>Latah <em>parcels</em></h1>
+  <input id="q" type="search" inputmode="search" placeholder="Address or parcel number" aria-label="Address or parcel number" aria-controls="hits">
+  <ul id="hits" aria-live="polite"></ul>
+</form>
+
+<div id="hint" class="card" hidden>Zoom in to see parcel lines</div>
+
+<section id="parcel" class="card" hidden aria-live="polite">
+  <button id="close" type="button" aria-label="Close">&times;</button>
+  <p class="label">Owner on record</p>
+  <h2 id="owner"></h2>
+  <p id="where"></p>
+  <div class="row">
+    <div><p class="label">Parcel</p><p id="pid" class="num"></p></div>
+    <div><p class="label">Acres</p><p id="acres" class="num"></p></div>
+  </div>
+  <details>
+    <summary>Assessed value</summary>
+    <dl>
+      <dt>Land</dt><dd id="vLand"></dd>
+      <dt>Buildings</dt><dd id="vImp"></dd>
+      <dt>Total</dt><dd id="vTot"></dd>
+      <dt>After exemptions</dt><dd id="vNet"></dd>
+    </dl>
+  </details>
+  <div class="acts">
+    <button id="copy" type="button">Copy parcel number</button>
+    <a href="https://latahcountyid.gov/assessor/deedquery" target="_blank" rel="noopener">County deed search</a>
+  </div>
+  <p id="note">Read live from Latah County. Lines are a reference drawing, not a survey.</p>
+</section>
+
+<div id="view" class="card" role="group" aria-label="Background">
+  <button type="button" data-base="streets" aria-pressed="true">Map</button>
+  <button type="button" data-base="photo" aria-pressed="false">Photo</button>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+(() => {
+  const COUNTY = 'https://gis.latah.id.us/arcgis/rest/services/';
+  const PARCELS = COUNTY + 'Parcels2/MapServer';
+  const ADDRESSES = COUNTY + 'Address/MapServer/0';
+  const LINES_FROM_ZOOM = 15;           // the county draws parcels only closer than 1:24,000
+  // Ask the county for plain outlines: its own drawing labels every lot, which buries the map.
+  const PLAIN_LINES = JSON.stringify([{ id: 0, source: { type: 'mapLayer', mapLayerId: 0 }, minScale: 0,
+    drawingInfo: { showLabels: false, renderer: { type: 'simple', symbol: { type: 'esriSFS', style: 'esriSFSNull',
+      outline: { type: 'esriSLS', style: 'esriSLSSolid', color: [168, 72, 38, 255], width: 1 } } } } }]);
+  const J = 'dbo_pcparc00_';
+  // Only what the panel shows. The owner's mailing address is never requested.
+  const FIELDS = ['PARCEL_ID', 'Shape_Area', 'PM_MAIL_NM', J + 'PM_PROP_AD', J + 'PM_PROP_ZP', J + 'PM_PV_ACRE',
+                  J + 'PM_TOT_VAL', J + 'PM_IMP_VAL', J + 'PM_LND_VAL', J + 'PM_NET_VAL'];
+
+  const $ = id => document.getElementById(id);
+  const map = L.map('map', { zoomControl: false, maxBounds: [[46.2, -117.6], [47.3, -115.9]], minZoom: 9 })
+    .setView([46.7324, -117.0002], 16);
+  L.control.zoom({ position: 'bottomright' }).addTo(map);
+  map.attributionControl.setPrefix(false).addAttribution('Parcels: Latah County');
+
+  const bases = {
+    streets: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 20, maxNativeZoom: 19, attribution: '&copy; OpenStreetMap contributors' }),
+    photo: L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 20, maxNativeZoom: 19, attribution: 'Imagery: Esri, Maxar, Earthstar Geographics' }),
+  };
+  let base = bases.streets.addTo(map);
+  document.querySelectorAll('#view button').forEach(b => b.addEventListener('click', () => {
+    map.removeLayer(base); base = bases[b.dataset.base].addTo(map);
+    document.querySelectorAll('#view button').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+  }));
+
+  // Parcel lines: one picture per view, drawn by the county's server.
+  map.createPane('lines').style.zIndex = 350;
+  map.createPane('pick').style.zIndex = 360;
+  let lines = null, seq = 0;
+  function drawLines() {
+    const mine = ++seq;
+    const far = map.getZoom() < LINES_FROM_ZOOM;
+    $('hint').hidden = !far;
+    if (far) { if (lines) { map.removeLayer(lines); lines = null; } return; }
+    const b = map.getBounds(), sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
+    const s = map.getSize(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const url = PARCELS + '/export?' + new URLSearchParams({
+      bbox: [sw.x, sw.y, ne.x, ne.y].join(','), bboxSR: 3857, imageSR: 3857,
+      size: Math.round(s.x * dpr) + ',' + Math.round(s.y * dpr), dpi: 96 * dpr,
+      format: 'png32', transparent: true, f: 'image', dynamicLayers: PLAIN_LINES });
+    const next = L.imageOverlay(url, b, { pane: 'lines', interactive: false });
+    next.once('load', () => {
+      if (mine !== seq) { map.removeLayer(next); return; }
+      if (lines) map.removeLayer(lines);
+      lines = next;
+    });
+    next.once('error', () => map.removeLayer(next));
+    next.addTo(map);
+  }
+  map.on('moveend resize', drawLines);
+  drawLines();
+
+  // Tap a parcel
+  let picked = null, asking = null;
+  const money = v => (v == null ? 'Not listed' : '$' + Math.round(v).toLocaleString('en-US'));
+  const tidy = v => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim());
+
+  async function county(url, params, signal) {
+    const r = await fetch(url + '/query?' + new URLSearchParams(params), { signal });
+    if (!r.ok) throw new Error('County server answered ' + r.status);
+    const d = await r.json();
+    if (d.error) throw new Error(d.error.message || 'County server refused the question');
+    return d;
+  }
+
+  function show(feature) {
+    const a = feature.properties;
+    if (picked) map.removeLayer(picked);
+    picked = L.geoJSON(feature, { pane: 'pick', interactive: false,
+      style: { color: '#c45c32', weight: 3, fillColor: '#d4894a', fillOpacity: .22 } }).addTo(map);
+    $('owner').textContent = tidy(a.PM_MAIL_NM) || 'No owner listed';
+    const street = tidy(a[J + 'PM_PROP_AD']), zip = a[J + 'PM_PROP_ZP'];
+    $('where').textContent = street ? street + (zip ? ', ' + zip : '') : 'No street address on record';
+    $('pid').textContent = tidy(a.PARCEL_ID) || 'Not listed';
+    const ac = a[J + 'PM_PV_ACRE'];
+    const drawn = a.Shape_Area / 43560;      // the drawing is in feet; used when the record has no acreage
+    const two = n => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    $('acres').textContent = ac ? two(ac) : drawn > 0 ? 'about ' + two(drawn) : 'Not listed';
+    $('vLand').textContent = money(a[J + 'PM_LND_VAL']);
+    $('vImp').textContent = money(a[J + 'PM_IMP_VAL']);
+    $('vTot').textContent = money(a[J + 'PM_TOT_VAL']);
+    $('vNet').textContent = money(a[J + 'PM_NET_VAL']);
+    $('copy').textContent = 'Copy parcel number';
+    $('parcel').hidden = false;
+    if (window.innerWidth <= 560) {            // keep the parcel clear of the search box and this panel
+      map.panInside(picked.getBounds().getCenter(), {
+        paddingTopLeft: [40, $('find').offsetHeight + 50], paddingBottomRight: [40, $('parcel').offsetHeight + 50] });
+    }
+    return picked;
+  }
+  function clearPick() {
+    if (picked) { map.removeLayer(picked); picked = null; }
+    $('parcel').hidden = true;
+  }
+  function say(text) {                      // a plain message in the panel's place
+    clearPick();
+    $('hint').textContent = text; $('hint').hidden = false;
+    clearTimeout(say.t);
+    say.t = setTimeout(() => { $('hint').textContent = 'Zoom in to see parcel lines'; $('hint').hidden = map.getZoom() >= LINES_FROM_ZOOM; }, 3500);
+  }
+
+  async function parcelAt(latlng) {
+    if (asking) asking.abort();
+    asking = new AbortController();
+    try {
+      const d = await county(PARCELS + '/0', {
+        geometry: latlng.lng + ',' + latlng.lat, geometryType: 'esriGeometryPoint', inSR: 4326,
+        spatialRel: 'esriSpatialRelIntersects', outFields: FIELDS.join(','), outSR: 4326, f: 'geojson' }, asking.signal);
+      if (!d.features || !d.features.length) { say('No parcel here'); return null; }
+      return show(d.features[0]);
+    } catch (e) {
+      if (e.name !== 'AbortError') say('The county map did not answer. Try again.');
+      return null;
+    }
+  }
+  map.on('click', e => {
+    $('hits').replaceChildren();
+    if (map.getZoom() < LINES_FROM_ZOOM) { say('Zoom in, then tap a parcel'); return; }
+    parcelAt(e.latlng);
+  });
+  $('close').addEventListener('click', clearPick);
+  $('copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('pid').textContent); $('copy').textContent = 'Copied'; }
+    catch { $('copy').textContent = 'Copy failed'; }
+  });
+
+  // Search: an address, or a parcel number
+  let typing = null, searching = null;
+  const looksLikeParcel = s => !/\s/.test(s) && s.length >= 6 && /\d/.test(s) && /[a-z]/i.test(s);
+
+  function hit(title, sub, go) {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.type = 'button'; b.textContent = title;
+    if (sub) { const s = document.createElement('small'); s.textContent = sub; b.append(s); }
+    b.addEventListener('click', () => { $('hits').replaceChildren(); $('q').blur(); go(); });
+    li.append(b); return li;
+  }
+  function none(text) { const li = document.createElement('li'); li.className = 'none'; li.textContent = text; return li; }
+
+  async function search() {
+    const q = $('q').value.replace(/[^A-Za-z0-9 .#-]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+    if (searching) searching.abort();
+    if (q.length < 3) { $('hits').replaceChildren(); return; }
+    searching = new AbortController();
+    try {
+      let items;
+      if (looksLikeParcel(q)) {
+        const d = await county(PARCELS + '/0', { where: "PARCEL_ID LIKE '%" + q + "%'", outFields: FIELDS.join(','),
+          outSR: 4326, resultRecordCount: 8, f: 'geojson' }, searching.signal);
+        items = (d.features || []).slice(0, 8).map(f => hit(tidy(f.properties.PARCEL_ID), tidy(f.properties[J + 'PM_PROP_AD']), () => {
+          map.fitBounds(show(f).getBounds(), { maxZoom: 18, padding: [60, 60] });
+        }));
+      } else {
+        const d = await county(ADDRESSES, {
+          where: "UPPER(FULLADDRSS) LIKE '%" + q + "%' OR DLVRY_ADD LIKE '%" + q + "%'",
+          outFields: 'FULLADDRSS,CITY', orderByFields: 'FULLADDRSS', outSR: 4326, resultRecordCount: 8, f: 'geojson' }, searching.signal);
+        items = (d.features || []).slice(0, 8).map(f => hit(tidy(f.properties.FULLADDRSS), tidy(f.properties.CITY), () => {
+          const [lng, lat] = f.geometry.coordinates, at = L.latLng(lat, lng);
+          map.setView(at, 18);
+          parcelAt(at);
+        }));
+      }
+      $('hits').replaceChildren(...(items.length ? items : [none('Nothing found. Try a house number and street.')]));
+    } catch (e) {
+      if (e.name !== 'AbortError') $('hits').replaceChildren(none('The county map did not answer. Try again.'));
+    }
+  }
+  $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(search, 300); });
+  $('find').addEventListener('submit', e => {
+    e.preventDefault(); clearTimeout(typing);
+    const first = $('hits').querySelector('button');
+    if (first) first.click(); else search();
+  });
+})();
+</script>
+</body>
+</html>
